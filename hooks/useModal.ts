@@ -10,6 +10,10 @@ import { ActivityType } from "@/store/slices/Activity";
 import { useActivity } from "./useActivity";
 import { useAction } from "./useAction";
 import { useMid } from "./useMid";
+import {
+  findLastEmptyMeasurementDate,
+  toLocalDateTimeString,
+} from "@/lib/weighingTime";
 
 export const useModals = () => {
   const modalData = useAppSelector((store) => store.modals.modals);
@@ -29,14 +33,14 @@ export const useModals = () => {
   const { Action_list } = useAction();
 
   const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  const hours = String(now.getHours()).padStart(2, "0");
-  const minutes = String(now.getMinutes()).padStart(2, "0");
-  const seconds = String(now.getSeconds()).padStart(2, "0");
+  const datetimeString = toLocalDateTimeString(now);
 
-  const datetimeString = `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
+  const getLastEmptyMeasurementDate = (excludeTozinId?: number | null) =>
+    findLastEmptyMeasurementDate(
+      Activity_data,
+      selectedCar?.pk,
+      excludeTozinId,
+    );
 
   const closeModal = () => {
     if (!selectedCar) {
@@ -45,28 +49,46 @@ export const useModals = () => {
     }
 
     console.log(modalData);
-    // Generate a small integer tozin_id based on existing activity count
-    const existingIds = new Set(
-      (Activity_data || [])
-        .map((a) => a.tozin_id)
-        .filter((n): n is number => typeof n === "number"),
-    );
-    let nextTozinId: number =
-      (activityState && typeof activityState.last_tozin_id === "number"
+    // Generate the next weighing number for this organization. The counter
+    // stored in the cache is authoritative, but the highest locally known id
+    // is also considered so a stale cache can never reuse an existing number.
+    const existingTozinIds = (Activity_data || [])
+      .map((a) => a.tozin_id)
+      .filter((n): n is number => typeof n === "number");
+    const maxExistingTozinId = existingTozinIds.length
+      ? Math.max(...existingTozinIds)
+      : 0;
+    const lastTozinId =
+      activityState && typeof activityState.last_tozin_id === "number"
         ? activityState.last_tozin_id
-        : 0) + 1;
-    while (existingIds.has(nextTozinId)) {
-      nextTozinId++;
-    }
+        : 0;
+    const nextTozinId = Math.max(lastTozinId, maxExistingTozinId) + 1;
+
+    // Each weighing gets its own timestamp. If the operator reused the
+    // vehicle's previous empty weight, the empty record is still stamped now
+    // while the last actual empty measurement keeps its older timestamp.
+    const emptyDate = modalData?.emptyDate ?? datetimeString;
+    const fullDate = modalData?.fullDate ?? datetimeString;
+    const lastEmptyMeasurementDate =
+      modalData?.lastEmptyMeasurementDate ??
+      (modalData?.usedPreviousEmptyWeight
+        ? findLastEmptyMeasurementDate(
+            Activity_data,
+            selectedCar.pk,
+            selectedActivity?.tozin_id,
+          )
+        : emptyDate);
+
     const activityData = {
       ...selectedActivity,
       tozin_id: selectedActivity?.tozin_id ?? nextTozinId,
       address: modalData?.address || "ثبت نشده",
       Field_Data: modalData.Field_Data,
       Empty_baskol_number: baskolData?.baskol_number,
-      Empty_baskol_date: datetimeString,
+      Empty_baskol_date: emptyDate,
       Full_baskol_number: baskolData?.baskol_number,
-      Full_baskol_date: datetimeString,
+      Full_baskol_date: fullDate,
+      Last_empty_baskol_date: lastEmptyMeasurementDate,
       Car: selectedCar,
       Empty: empltyWeghting || null,
       Full: fullWeghting || null,
@@ -132,6 +154,12 @@ export const useModals = () => {
 
     perviousData.fullWeghting = activity.Full || undefined;
     perviousData.empltyWeghting = activity.Empty || undefined;
+    perviousData.emptyDate = activity.Empty_baskol_date ?? undefined;
+    perviousData.fullDate = activity.Full_baskol_date ?? undefined;
+    perviousData.lastEmptyMeasurementDate =
+      activity.Last_empty_baskol_date ??
+      findLastEmptyMeasurementDate(Activity_data, activity.Car?.pk) ??
+      undefined;
 
     switch ([!!activity.Full, !!activity.Empty, act_action.type].join("|")) {
       case "true|false|full":
@@ -228,5 +256,6 @@ export const useModals = () => {
     openFromActivity,
     openModal,
     modalData,
+    getLastEmptyMeasurementDate,
   };
 };

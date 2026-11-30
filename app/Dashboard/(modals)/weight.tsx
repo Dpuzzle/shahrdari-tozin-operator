@@ -6,10 +6,18 @@ import { ModalStep } from "@/store/core/modals";
 import { useModals } from "@/hooks/useModal";
 import { useMid } from "@/hooks/useMid";
 import { useAuth } from "@/hooks/common/useAuth";
+import { toLocalDateTimeString } from "@/lib/weighingTime";
 
 export default function WeightSection() {
   const [isCalculating, setIsCalculating] = useState(true);
-  const { goNext, goPervious, selectedCar, step } = useModals();
+  const {
+    goNext,
+    goPervious,
+    selectedCar,
+    step,
+    selectedActivity,
+    getLastEmptyMeasurementDate,
+  } = useModals();
   const [calculatedWeight, setCalculatedWeight] = useState<number | null>(null);
   const { baskolData, fetchMidData } = useMid();
   const { user_data } = useAuth();
@@ -35,13 +43,27 @@ export default function WeightSection() {
     goPervious(currentStep);
   };
 
-  const handleSubmit = (value: number) => {
+  const handleSubmit = (value: number, fromPreviousEmpty = false) => {
     if (value) {
-      const currentKey = isEmptyWeightCalc ? "empltyWeghting" : "fullWeghting";
+      const now = toLocalDateTimeString();
 
-      goNext(currentStep, {
-        [currentKey]: value,
-      });
+      if (isEmptyWeightCalc) {
+        const lastEmptyMeasurementDate = fromPreviousEmpty
+          ? getLastEmptyMeasurementDate(selectedActivity?.tozin_id)
+          : now;
+
+        goNext(currentStep, {
+          empltyWeghting: value,
+          emptyDate: now,
+          lastEmptyMeasurementDate: lastEmptyMeasurementDate ?? undefined,
+          usedPreviousEmptyWeight: fromPreviousEmpty,
+        });
+      } else {
+        goNext(currentStep, {
+          fullWeghting: value,
+          fullDate: now,
+        });
+      }
     }
   };
 
@@ -152,7 +174,7 @@ export default function WeightSection() {
                   type="button"
                   onClick={() => {
                     setCalculatedWeight(selectedCar.last_empty_weight);
-                    handleSubmit(selectedCar.last_empty_weight);
+                    handleSubmit(selectedCar.last_empty_weight, true);
                     setIsCalculating(false);
                   }}
                   className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5

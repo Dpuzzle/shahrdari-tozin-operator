@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/table";
 import { useModals } from "@/hooks/useModal";
 import { cn } from "@/lib/utils";
+import { formatTime, getEntryExit } from "@/lib/weighingTime";
 
 interface ActivityTableProps {
   data: ActivityType[];
@@ -72,7 +73,10 @@ export default function ActivityTable({ data }: ActivityTableProps) {
               وزن خالص
             </TableHead>
             <TableHead className="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider text-right">
-              زمان
+              زمان ورود
+            </TableHead>
+            <TableHead className="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider text-right">
+              زمان خروج
             </TableHead>
             <TableHead className="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider text-right">
               عملیات
@@ -85,8 +89,14 @@ export default function ActivityTable({ data }: ActivityTableProps) {
               (item, index) =>
                 data.findIndex((i) => i.tozin_id === item.tozin_id) === index,
             )
-            .map((item) => (
-              <TableRow className="hover:bg-gray-50 transition-colors">
+            .map((item) => {
+              const { entry, exit } = getEntryExit(item);
+
+              return (
+              <TableRow
+                key={item.tozin_id}
+                className="hover:bg-gray-50 transition-colors"
+              >
                 {/* ID Column */}
 
                 <TableCell className="px-4 py-3 text-sm font-mono text-gray-500">
@@ -128,9 +138,12 @@ export default function ActivityTable({ data }: ActivityTableProps) {
                   {item.Full && item.Empty ? item.Full - item.Empty : "-"}
                 </TableCell>
 
-                {/* Time Column */}
+                {/* Entry / Exit Times */}
                 <TableCell className="px-4 py-3 text-sm text-gray-500">
-                  اخیراً
+                  {formatTime(entry)}
+                </TableCell>
+                <TableCell className="px-4 py-3 text-sm text-gray-500">
+                  {formatTime(exit)}
                 </TableCell>
 
                 {/* Actions Column */}
@@ -145,7 +158,8 @@ export default function ActivityTable({ data }: ActivityTableProps) {
                   </button>
                 </TableCell>
               </TableRow>
-            ))}
+              );
+            })}
         </TableBody>
       </Table>
     </div>

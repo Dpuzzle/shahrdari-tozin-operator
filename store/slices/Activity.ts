@@ -11,6 +11,9 @@ export interface ActivityType {
   Action: ActionType;
   baskol_number_empty?: number;
   baskol_number_full?: number;
+  Empty_baskol_date?: string | null;
+  Full_baskol_date?: string | null;
+  Last_empty_baskol_date?: string | null;
   server_accepted: boolean;
   work_type: ActionWorkType;
   work_type_id: number;

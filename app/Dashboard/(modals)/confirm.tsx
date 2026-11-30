@@ -1,7 +1,15 @@
 "use client";
 
 import { Button } from "@/components/ui/button"; // فرض بر اینکه Input از ui دارید، اگر نه باید از shadcn/ui یا هر کتابخانه‌ای بگیرید
-import { Printer, Car, User, Scale, ChevronLeft, Upload } from "lucide-react";
+import {
+  Printer,
+  Car,
+  User,
+  Scale,
+  ChevronLeft,
+  Upload,
+  Clock,
+} from "lucide-react";
 import { FieldDataWighing, ModalStep } from "@/store/core/modals";
 import type {
   ExprotTypes,
@@ -10,6 +18,13 @@ import type {
 } from "@/store/slices/Action";
 import { useEffect, useState } from "react";
 import { useModals } from "@/hooks/useModal";
+import {
+  formatDateTime,
+  formatDuration,
+  formatTime,
+  getEntryExit,
+  getStationDurationMs,
+} from "@/lib/weighingTime";
 
 export default function Confirm() {
   const {
@@ -34,13 +49,25 @@ export default function Confirm() {
   const [Field_Data, setField_Data] = useState<FieldDataWighing[]>([]);
 
   useEffect(() => {
+    // When an existing weighing is reopened, keep the custom field values
+    // that were already saved on the server instead of clearing them.
+    const previousFieldData = (modalData?.activity?.Field_Data || []) as any[];
     setField_Data(
-      field.map((f: FieldType) => ({
-        Field: f,
-        value: "",
-      }))
+      field.map((f: FieldType) => {
+        const previous = previousFieldData.find((item) => {
+          const fieldId =
+            item?.Field && typeof item.Field === "object"
+              ? item.Field.id
+              : item?.Field;
+          return Number(fieldId) === Number(f.id);
+        });
+        return {
+          Field: f,
+          value: previous?.value ?? "",
+        };
+      })
     );
-  }, [field]);
+  }, [field, modalData?.activity?.Field_Data]);
 
   const handleFieldChange = (field: FieldType, newValue: string) => {
     setField_Data((prev) => {
@@ -83,6 +110,23 @@ export default function Confirm() {
   const net_weight =
     fullWeghting && empltyWeghting ? fullWeghting - empltyWeghting : -1;
 
+  const emptyDate =
+    modalData?.emptyDate ?? modalData?.activity?.Empty_baskol_date ?? null;
+  const fullDate =
+    modalData?.fullDate ?? modalData?.activity?.Full_baskol_date ?? null;
+  const lastEmptyDate =
+    modalData?.lastEmptyMeasurementDate ??
+    modalData?.activity?.Last_empty_baskol_date ??
+    null;
+  const weighingTimes = {
+    Empty_baskol_date: emptyDate,
+    Full_baskol_date: fullDate,
+  };
+  const { entry, exit } = getEntryExit(weighingTimes);
+  const stationDuration = formatDuration(
+    getStationDurationMs(weighingTimes),
+  );
+
   const printReplaces = {
     id: modalData?.id || "-",
     full: fullWeghting || "وزن نشده",
@@ -92,10 +136,17 @@ export default function Confirm() {
     driver_name: selectedCar?.driver?.name,
     mabda: selectedCar?.mabda?.find((m) => m.pk === modalData?.mabda)?.name || "-",
     // baskol_number_empty: modal?.activity?.baskol_number_empty,
-    empty_date: new Date().toLocaleString("fa"),
-    full_date: new Date().toLocaleString("fa"),
+    empty_date: formatDateTime(emptyDate),
+    full_date: formatDateTime(fullDate),
+    last_empty_date: formatDateTime(lastEmptyDate),
+    last_empty_measurement_date: formatDateTime(lastEmptyDate),
+    last_empty_weight_date: formatDateTime(lastEmptyDate),
+    entry_time: formatTime(entry),
+    exit_time: formatTime(exit),
+    station_duration: stationDuration,
     net_weight: net_weight > 0 ? net_weight : "ناتمام",
     work_name: selectedWork?.name,
+    address: modalData?.address || "ثبت نشده",
   };
 
   const handlePrint = async (exportType: ExprotTypes) => {
@@ -233,6 +284,38 @@ export default function Confirm() {
                     {(fullWeghting || 0) - (empltyWeghting || 0)} کیلوگرم
                   </p>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Weighing Times */}
+          <div className="bg-gray-50 rounded-lg p-4">
+            <div className="flex items-center gap-2 text-gray-700 mb-4">
+              <Clock className="w-5 h-5 text-amber-600" />
+              <h3 className="font-medium">زمان‌های توزین</h3>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+              <div className="bg-white p-3 rounded-md">
+                <p className="text-sm text-gray-500">زمان ورود</p>
+                <p className="font-medium">{formatTime(entry)}</p>
+              </div>
+              <div className="bg-white p-3 rounded-md">
+                <p className="text-sm text-gray-500">زمان خروج</p>
+                <p className="font-medium">{formatTime(exit)}</p>
+              </div>
+              <div className="bg-white p-3 rounded-md">
+                <p className="text-sm text-gray-500">ثبت وزن خالی</p>
+                <p className="font-medium">{formatDateTime(emptyDate)}</p>
+              </div>
+              <div className="bg-white p-3 rounded-md">
+                <p className="text-sm text-gray-500">ثبت وزن پر</p>
+                <p className="font-medium">{formatDateTime(fullDate)}</p>
+              </div>
+              <div className="bg-white p-3 rounded-md">
+                <p className="text-sm text-gray-500">
+                  آخرین اندازه‌گیری وزن خالی
+                </p>
+                <p className="font-medium">{formatDateTime(lastEmptyDate)}</p>
               </div>
             </div>
           </div>

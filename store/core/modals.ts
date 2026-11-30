@@ -30,6 +30,10 @@ export interface ModalDataProps {
   selectedWork?: ActionWorkType;
   fullWeghting?: number;
   empltyWeghting?: number;
+  emptyDate?: string;
+  fullDate?: string;
+  lastEmptyMeasurementDate?: string;
+  usedPreviousEmptyWeight?: boolean;
   Field_Data?: FieldDataWighing[] | [];
   mabda?: number;
 }

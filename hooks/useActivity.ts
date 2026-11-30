@@ -26,6 +26,9 @@ interface CsvActivityRow {
   work_type_id?: string;
   Empty?: string;
   Full?: string;
+  Empty_baskol_date?: string;
+  Full_baskol_date?: string;
+  Last_empty_baskol_date?: string;
   address?: string;
   Field_Data?: string;
   created_at?: string;
@@ -64,6 +67,9 @@ function mapCsvRowToActivity(row: CsvActivityRow): ActivityType {
     tozin_id: Number(row.tozin_id) || 0,
     Empty: empty,
     Full: full,
+    Empty_baskol_date: row.Empty_baskol_date || undefined,
+    Full_baskol_date: row.Full_baskol_date || undefined,
+    Last_empty_baskol_date: row.Last_empty_baskol_date || undefined,
     Car: car,
     Action: action,
     work_type_id: workTypeId,
@@ -184,6 +190,15 @@ export function useActivity(mode: undefined | "silent" | "normal" = "normal") {
                 ? { ...a, server_accepted: true }
                 : a,
             ),
+          ),
+        );
+
+        // Keep the local counter in sync immediately so the next weighing
+        // gets a number higher than everything already sent.
+        const currentBase = store.getState().Activity.last_tozin_id || 0;
+        dispatch(
+          Activity_set_base(
+            Math.max(currentBase, ...Array.from(sentIds)),
           ),
         );
       }
