@@ -1,15 +1,17 @@
 import { useConfirm } from "@/hooks/common/useConfirm";
 import {
-  Activity_add,
   Activity_set,
-  Activity_update,
   Activity_set_base,
+  Activity_update,
   type ActivityType,
 } from "@/store/slices/Activity";
 import { type CarType } from "@/store/slices/Car";
 import { type ActionType } from "@/store/slices/Action";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { store } from "@/store/store";
 import { apiFetcher } from "@/lib/axios";
+import { mergeActivities } from "@/lib/activity";
+import { setSystemStatus } from "@/store/slices/system";
 import { useEffect } from "react";
 import toast from "react-hot-toast";
 
@@ -26,6 +28,7 @@ interface CsvActivityRow {
   Full?: string;
   address?: string;
   Field_Data?: string;
+  created_at?: string;
   sent_at?: string;
 }
 
@@ -44,6 +47,7 @@ function mapCsvRowToActivity(row: CsvActivityRow): ActivityType {
     type__name: "",
     last_empty_weight: 0,
     contractor__name: "",
+    mabda: [],
   };
 
   const action: ActionType = {
@@ -83,21 +87,62 @@ export function useActivity(mode: undefined | "silent" | "normal" = "normal") {
       }
     }
 
-    // Data is read from the local CSV log (no server fetch needed),
-    // so it works online and offline.
     try {
-      const response = await apiFetcher.get("/api/activity/logs");
+      // 1. cached data pulled from Django (refreshed by useSync when online)
+      const syncResponse = await apiFetcher.get("/api/sync", {
+        params: { mode: "cache" },
+      });
+      const body = syncResponse.data ?? {};
+      const serverActivities: ActivityType[] = Array.isArray(
+        body?.data?.Activity,
+      )
+        ? body.data.Activity
+        : [];
+      const cars: CarType[] = Array.isArray(body?.data?.Car)
+        ? body.data.Car
+        : [];
+      const pendingIds = new Set<number>(
+        Array.isArray(body?.pending?.activityIds)
+          ? body.pending.activityIds.map(Number)
+          : [],
+      );
 
-      if (response.status >= 200 && response.status < 300) {
-        const csvData: CsvActivityRow[] = response.data.data ?? [];
-
-        // set CSV rows on state (no server fetch needed)
-        dispatch(Activity_set(csvData.map((row) => mapCsvRowToActivity(row))));
-        return true;
+      // 2. local CSV log (works even when the cache is empty)
+      let csvActivities: ActivityType[] = [];
+      try {
+        const csvResponse = await apiFetcher.get("/api/activity/logs");
+        const rows: CsvActivityRow[] = csvResponse.data?.data ?? [];
+        csvActivities = rows.map((row) => {
+          const activity = mapCsvRowToActivity(row);
+          const id = Number(activity.tozin_id);
+          return {
+            ...activity,
+            server_accepted: !pendingIds.has(id),
+          };
+        });
+      } catch {
+        csvActivities = [];
       }
 
-      toast.error("خطا در دریافت اطلاعات");
-      return false;
+      const localUnsent = Activity_data.filter((a) => !a.server_accepted);
+      const acceptedCsv = csvActivities.filter((a) => a.server_accepted);
+      const pendingCsv = csvActivities.filter((a) => !a.server_accepted);
+
+      const merged = mergeActivities(
+        [...serverActivities, ...acceptedCsv],
+        [...localUnsent, ...pendingCsv],
+        cars,
+      );
+
+      dispatch(Activity_set(merged));
+      dispatch(
+        setSystemStatus({
+          pendingActivity: body?.pending?.activity ?? pendingIds.size,
+          pendingCar: body?.pending?.car ?? 0,
+        }),
+      );
+
+      return true;
     } catch (error) {
       console.error("Error in activity data handling:", error);
       toast.error("خطا در دریافت اطلاعات");
@@ -110,40 +155,55 @@ export function useActivity(mode: undefined | "silent" | "normal" = "normal") {
   };
 
   const sendActivityData = async () => {
-    const unsentActivities = Activity_data.filter((a) => !a.server_accepted);
+    const current = store.getState().Activity.data;
+    const unsentActivities = current.filter((a) => !a.server_accepted);
 
     if (unsentActivities.length === 0) return;
 
     const data = unsentActivities.map((a) => ({
+      ...a,
       id: a.tozin_id,
       address: a.address,
-      vehicle_id: a.Car.pk,
-      weighing_type_id: a.Action.pk,
-      Full: a.Full,
-      Empty: a.Empty,
-      work_type_id: a.work_type_id,
-      ...a,
+      vehicle_id: a.Car?.pk,
+      weighing_type_id: a.Action?.pk,
     }));
 
-    const last_tozin_id = Math.max(
-      ...unsentActivities.map((a) => a.tozin_id || 0),
-    );
-    dispatch(Activity_set_base(last_tozin_id));
-
     try {
-      await apiFetcher.post("/api/activity", data);
-
-      const unsentIds = new Set(unsentActivities.map((a) => a.tozin_id));
-      dispatch(
-        Activity_set(
-          Activity_data.map((a) =>
-            unsentIds.has(a.tozin_id) ? { ...a, server_accepted: true } : a,
-          ),
-        ),
+      const response = await apiFetcher.post("/api/activity", data);
+      const body = response.data ?? {};
+      const sentIds = new Set<number>(
+        Array.isArray(body.sentIds) ? body.sentIds.map(Number) : [],
       );
+
+      if (sentIds.size > 0) {
+        const latest = store.getState().Activity.data;
+        dispatch(
+          Activity_set(
+            latest.map((a) =>
+              typeof a.tozin_id === "number" && sentIds.has(a.tozin_id)
+                ? { ...a, server_accepted: true }
+                : a,
+            ),
+          ),
+        );
+      }
+
+      dispatch(
+        setSystemStatus({
+          isSystemOnline: body.online === true,
+          lastConnectedAt: body.lastConnectedAt ?? undefined,
+          pendingActivity: body.pending ?? 0,
+        }),
+      );
+
+      if (body.online === true && sentIds.size > 0) {
+        toast.success("اطلاعات با موفقیت به سرور ارسال شد");
+      } else {
+        toast("اطلاعات به صورت آفلاین ذخیره شد و در اولین فرصت ارسال می‌شود");
+      }
     } catch (error) {
       console.error("Error sending activity data:", error);
-      toast.error("خطا در ارسال اطلاعات");
+      toast("اطلاعات به صورت آفلاین ذخیره شد و در اولین فرصت ارسال می‌شود");
     }
   };
 

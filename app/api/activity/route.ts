@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { enqueue, flushQueue } from "@/lib/server/activityQueue";
+import { flushQueue as flushCarQueue } from "@/lib/server/carQueue";
 
 export const dynamic = "force-dynamic";
 
@@ -7,32 +8,46 @@ export async function POST(req: NextRequest) {
   try {
     const payload = await req.json();
     const authorization = req.headers.get("authorization");
+    const list = Array.isArray(payload) ? payload : [payload];
 
-    console.log("[API] get the request for save and send");
+    const serialized = list
+      .filter((p: any) => p && typeof p === "object")
+      .map((p: any) => ({
+        ...p,
+        tozin_id: Number(p.tozin_id ?? p.id),
+        vehicle_plate: p?.Car?.license_plate ?? p.vehicle_plate,
+        vehicle_id: p?.Car?.pk ?? p.vehicle_id,
+        weighing_type_id: p?.Action?.pk ?? p.weighing_type_id,
+        weighing_type_name:
+          p?.work_type?.name ?? p?.Action?.name ?? p?.name ?? "",
+      }))
+      .filter((p: any) => Number.isFinite(p.tozin_id));
 
-    const serialized_items = payload.map((p) => ({
-      ...p,
-      tozin_id: p.id,
-      vehicle_plate: p.Car.license_plate,
-      vehicle_id: p.Car.pk,
-      weighing_type_name: p.work_type.name,
-    }));
+    // 1. persist the activity in `.queue/logs` first (works fully offline)
+    const queued = await enqueue(serialized);
 
-    // 1. cache each request on disk as a JSON file
-    await enqueue(serialized_items);
+    // 2. vehicles created offline must reach Django before their activities
+    const carResult = await flushCarQueue(authorization);
 
-    // 2. after caching, send all not-yet-sent (pending) data to the Django server
+    // 3. send every pending activity that can be sent now
     const result = await flushQueue(authorization);
 
     return NextResponse.json(
-      { detail: "Activity cached", ...result },
+      {
+        detail: "Activity stored offline",
+        queued: queued.added,
+        updated: queued.updated,
+        ...result,
+        carSent: carResult.sent,
+        carCars: carResult.cars,
+      },
       { status: 200 },
     );
   } catch (error: any) {
-    globalThis.console.error("Backend connection error:", error);
+    globalThis.console.error("Activity queue error:", error);
     return NextResponse.json(
-      { error: "Client is offline", offline: true },
-      { status: 502 },
+      { error: error?.message ?? "unknown error", offline: true },
+      { status: 500 },
     );
   }
 }

@@ -3,28 +3,37 @@ import toast from "react-hot-toast";
 import Cookies from "js-cookie";
 import type { AxiosRequestConfig } from "axios";
 
+// `NEXT_PUBLIC_*` values are inlined at build time. Fall back to the internal
+// `/api` proxy so the app still reaches Django if the variable is missing.
+const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || "/api";
+const MID_URL = process.env.NEXT_PUBLIC_MID_URL || "";
+
 export const fetcher = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_SERVER_URL,
+  baseURL: SERVER_URL,
+  timeout: 15000,
   validateStatus(status) {
     return status < 500;
   },
 });
 
 export const axiosNoUser = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_SERVER_URL,
+  baseURL: SERVER_URL,
+  timeout: 15000,
   validateStatus(status) {
     return status < 500;
   },
 });
 
 export const midFetcher = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_MID_URL,
+  baseURL: MID_URL,
+  timeout: 15000,
   validateStatus(status) {
     return status < 500;
   },
 });
 export const apiFetcher = axios.create({
   baseURL: "",
+  timeout: 15000,
   validateStatus(status) {
     return status < 500;
   },

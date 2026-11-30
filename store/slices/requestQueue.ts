@@ -35,7 +35,11 @@ const requestQueue = createSlice({
     }),
     requestQueue_updateStatus: (
       state,
-      action: PayloadAction<{ id: string; status: "sent" | "failed"; lastError?: string }>
+      action: PayloadAction<{
+        id: string;
+        status: "pending" | "sent" | "failed";
+        lastError?: string;
+      }>
     ) => ({
       ...state,
       items: state.items.map((i) =>

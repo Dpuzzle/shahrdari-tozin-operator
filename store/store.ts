@@ -36,6 +36,7 @@ const persistConfig: PersistConfig<ReturnType<typeof rootReducer>> = {
     "Car",
     "temp",
     "requestQueue",
+    "system",
   ],
 };
 

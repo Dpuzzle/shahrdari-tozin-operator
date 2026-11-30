@@ -8,21 +8,21 @@ export async function POST(req: NextRequest) {
     const payload = await req.json();
     const authorization = req.headers.get("authorization");
 
-    // 1. cache each request on disk as a JSON file
-    await enqueue(payload);
+    // 1. persist the request in `.queue/logs` first (works fully offline)
+    const queued = await enqueue(payload);
 
-    // 2. after caching, send all not-yet-sent (pending) data to the Django server
+    // 2. send every pending request that can be sent now
     const result = await flushQueue(authorization);
 
     return NextResponse.json(
-      { detail: "Car request cached", ...result },
-      { status: 200 }
+      { detail: "Car request stored offline", queued: queued.added, ...result },
+      { status: 200 },
     );
   } catch (error: any) {
-    globalThis.console.error("Backend connection error:", error);
+    globalThis.console.error("Car queue error:", error);
     return NextResponse.json(
-      { error: "Client is offline", offline: true },
-      { status: 502 }
+      { error: error?.message ?? "unknown error", offline: true },
+      { status: 500 },
     );
   }
 }

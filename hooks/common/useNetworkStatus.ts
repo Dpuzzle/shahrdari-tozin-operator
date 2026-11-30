@@ -9,9 +9,8 @@ export interface NetworkStatus {
 }
 
 export function useNetworkStatus() {
-  const [actualNetworkStatus, setActualNetworkStatus] = useState<boolean>(
-    // typeof window !== "undefined" ? navigator.onLine : true
-    true,
+  const [actualNetworkStatus, setActualNetworkStatus] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
   );
   const [manualOverride, setManualOverride] = useState<boolean | null>(null);
 

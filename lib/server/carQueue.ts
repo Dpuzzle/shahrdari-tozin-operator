@@ -1,10 +1,17 @@
-import { promises as fs } from "fs";
-import path from "path";
-import axios from "axios";
-
-const QUEUE_DIR = path.join(process.cwd(), ".queue");
-const QUEUE_FILE = path.join(QUEUE_DIR, "car_requests_queue.json");
-const LOGS_DIR = path.join(QUEUE_DIR, "logs");
+import {
+  CAR_QUEUE_FILE,
+  LEGACY_CAR_QUEUE_FILE,
+  appendCsvRows,
+  csvEscape,
+  dailyCsvPath,
+  migrateLegacyQueue,
+  readJson,
+  withQueueLock,
+  writeJson,
+} from "./paths";
+import { authHeaders, backendRequest } from "./backend";
+import { setIdMapping } from "./idMap";
+import { getSyncState, markAttempt, markConnected } from "./syncState";
 
 const CSV_COLUMNS = [
   "id",
@@ -13,64 +20,11 @@ const CSV_COLUMNS = [
   "vehicle_type_name",
   "company_name",
   "created_at",
-  "sent_at",
 ];
 
-function csvEscape(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  const str = typeof value === "object" ? JSON.stringify(value) : String(value);
-  return `"${str.replace(/"/g, '""')}"`;
-}
-
-function getDailyCsvPath(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return path.join(LOGS_DIR, `car_requests_${y}-${m}-${d}.csv`);
-}
-
-function toCsvRow(request: any, sentAt: string): string {
-  return [
-    request?.id,
-    request?.payload?.license_plate,
-    request?.payload?.driver_name,
-    request?.payload?.vehicle_type_name,
-    request?.payload?.company_name,
-    request?.createdAt,
-    sentAt,
-  ]
-    .map(csvEscape)
-    .join(",");
-}
-
-async function appendToDailyCsv(payload: unknown): Promise<void> {
-  const requests = Array.isArray(payload) ? payload : [payload];
-  if (requests.length === 0) return;
-
-  await fs.mkdir(LOGS_DIR, { recursive: true });
-
-  const csvPath = getDailyCsvPath();
-  const sentAt = new Date().toISOString();
-  const rows = requests.map((r) => toCsvRow(r, sentAt)).join("\n");
-  const header = CSV_COLUMNS.map(csvEscape).join(",");
-
-  let existing = "";
-  try {
-    existing = await fs.readFile(csvPath, "utf-8");
-  } catch {
-    existing = "";
-  }
-
-  const content = existing.trim().length
-    ? `${existing.trimEnd()}\n${rows}\n`
-    : `${header}\n${rows}\n`;
-
-  await fs.writeFile(csvPath, content, "utf-8");
-}
-
-export interface QueueItem {
+export interface CarQueueItem {
   id: string;
-  payload: unknown;
+  payload: any;
   status: "pending" | "sent" | "failed";
   attempts: number;
   createdAt: string;
@@ -78,122 +32,216 @@ export interface QueueItem {
   lastError?: string;
 }
 
-async function ensureQueue(): Promise<QueueItem[]> {
-  try {
-    await fs.access(QUEUE_DIR);
-  } catch {
-    await fs.mkdir(QUEUE_DIR, { recursive: true });
-  }
-
-  try {
-    const raw = await fs.readFile(QUEUE_FILE, "utf-8");
-    return JSON.parse(raw) as QueueItem[];
-  } catch {
-    return [];
-  }
-}
-
-async function writeQueue(items: QueueItem[]): Promise<void> {
-  await fs.writeFile(QUEUE_FILE, JSON.stringify(items, null, 2), "utf-8");
+export interface CarFlushResult {
+  sent: number;
+  failed: number;
+  pending: number;
+  sentIds: string[];
+  cars: any[];
+  createdCars: { id: string; car: any }[];
+  online: boolean;
+  lastConnectedAt: string | null;
 }
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export async function enqueue(payload: unknown) {
-  const items = await ensureQueue();
-  const requests = Array.isArray(payload) ? payload : [payload];
-
-  for (const p of requests) {
-    const i: QueueItem = {
-      id: generateId(),
-      payload: p,
-      status: "pending",
-      attempts: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    items.push(i);
-    await appendToDailyCsv(p);
-  }
-
-  await writeQueue(items);
+function toCsvRow(request: any, createdAt: string): string {
+  const payload = request?.payload ?? request;
+  return [
+    request?.id,
+    payload?.license_plate,
+    payload?.driver_name,
+    payload?.vehicle_type_name,
+    payload?.company_name,
+    request?.createdAt ?? createdAt,
+  ]
+    .map(csvEscape)
+    .join(",");
 }
 
-const MAX_RETRIES = 3;
-const BASE_DELAY_MS = 1000;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function appendToDailyCsv(requests: any[]): Promise<void> {
+  if (requests.length === 0) return;
+  const createdAt = new Date().toISOString();
+  const rows = requests.map((r) => toCsvRow(r, createdAt));
+  await appendCsvRows(dailyCsvPath("car_requests"), CSV_COLUMNS, rows);
 }
 
-const DJANGO_URL = `${process.env.NEXT_PUBLIC_SERVER_URL}car/create/`;
+function normalizeItem(raw: any): CarQueueItem | null {
+  if (!raw || typeof raw !== "object") return null;
 
-export interface FlushResult {
-  sent: number;
-  failed: number;
+  const isRequestItem =
+    raw.payload !== undefined &&
+    (raw.id !== undefined || raw.createdAt !== undefined);
+  const payload = isRequestItem ? raw.payload : raw;
+  if (!payload || typeof payload !== "object") return null;
+
+  return {
+    id: String(raw.id ?? generateId()),
+    payload,
+    status:
+      raw.status === "sent"
+        ? "sent"
+        : raw.status === "failed"
+          ? "failed"
+          : "pending",
+    attempts: Number(raw.attempts ?? 0),
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? new Date().toISOString(),
+    lastError: raw.lastError,
+  };
+}
+
+export async function getCarQueue(): Promise<CarQueueItem[]> {
+  await migrateLegacyQueue(LEGACY_CAR_QUEUE_FILE, CAR_QUEUE_FILE);
+  const raw = await readJson<any[]>(CAR_QUEUE_FILE, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.map(normalizeItem).filter((i): i is CarQueueItem => !!i);
+}
+
+async function writeQueue(items: CarQueueItem[]): Promise<void> {
+  await writeJson(CAR_QUEUE_FILE, items);
+}
+
+export async function enqueue(payload: unknown): Promise<{
+  added: number;
+  total: number;
+}> {
+  return withQueueLock(async () => {
+    const requests = Array.isArray(payload) ? payload : [payload];
+    const items = await getCarQueue();
+
+    const existingIds = new Set(items.map((i) => i.id));
+    const existingPayloads = new Set(
+      items.map((i) => JSON.stringify(i.payload)),
+    );
+    const added: CarQueueItem[] = [];
+
+    for (const raw of requests) {
+      const normalized = normalizeItem(raw);
+      if (!normalized) continue;
+
+      const payloadKey = JSON.stringify(normalized.payload);
+      if (existingIds.has(normalized.id) || existingPayloads.has(payloadKey)) {
+        continue;
+      }
+
+      existingIds.add(normalized.id);
+      existingPayloads.add(payloadKey);
+      added.push(normalized);
+    }
+
+    if (added.length > 0) {
+      items.push(...added);
+      await writeQueue(items);
+      await appendToDailyCsv(added);
+    }
+
+    return { added: added.length, total: items.length };
+  });
 }
 
 export async function flushQueue(
   authorization?: string | null,
-): Promise<FlushResult> {
-  const items = await ensureQueue();
+): Promise<CarFlushResult> {
+  return withQueueLock(async () => {
+    const items = await getCarQueue();
 
-  let sent = 0;
-  let failed = 0;
+    let sent = 0;
+    let failed = 0;
+    let online = false;
+    const sentIds: string[] = [];
+    const cars: any[] = [];
+    const createdCars: { id: string; car: any }[] = [];
+    const remaining: CarQueueItem[] = [];
+    let networkDown = false;
 
-  for (const item of items) {
-    if (item.status === "sent") {
-      sent += 1;
-      continue;
-    }
+    await markAttempt();
 
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (authorization) headers["Authorization"] = authorization;
+    for (const item of items) {
+      if (item.status === "sent") continue;
 
-      const res = await axios.post(DJANGO_URL, item.payload, {
-        headers,
-        validateStatus: () => true,
-      });
-
-      item.attempts += 1;
-      item.updatedAt = new Date().toISOString();
-
-      if (res.status >= 200 && res.status < 300) {
-        item.status = "sent";
-        sent += 1;
-      } else if (item.attempts >= MAX_RETRIES) {
-        item.status = "failed";
-        item.lastError = `status ${res.status}: ${JSON.stringify(res.data)}`;
-        failed += 1;
-      } else {
-        item.status = "pending";
-        const delay = BASE_DELAY_MS * Math.pow(2, item.attempts - 1);
-        await sleep(delay);
+      if (networkDown) {
+        remaining.push(item);
+        continue;
       }
-    } catch (err: any) {
-      globalThis.console.error("Backend connection error in flushQueue:", err);
-      item.attempts += 1;
-      item.updatedAt = new Date().toISOString();
 
-      if (item.attempts >= MAX_RETRIES) {
-        item.status = "failed";
+      try {
+        const res = await backendRequest({
+          url: "car/create/",
+          method: "POST",
+          headers: authHeaders(authorization),
+          data: item.payload,
+        });
+
+        item.attempts += 1;
+        item.updatedAt = new Date().toISOString();
+
+        if (res.status >= 200 && res.status < 300) {
+          online = true;
+          item.status = "sent";
+          sent += 1;
+          sentIds.push(item.id);
+
+          const createdCar = res.data?.car;
+          if (createdCar?.pk) {
+            cars.push(createdCar);
+            createdCars.push({ id: item.id, car: createdCar });
+            await setIdMapping(item.id, Number(createdCar.pk));
+            if (item.payload?.license_plate) {
+              // Also map the temporary negative id that the client used.
+              const tempId = Number(item.id);
+              if (Number.isFinite(tempId) && tempId < 0) {
+                await setIdMapping(tempId, Number(createdCar.pk));
+              }
+            }
+          }
+        } else if (
+          res.status === 0 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 429 ||
+          res.status >= 500
+        ) {
+          item.status = "pending";
+          item.lastError = `status ${res.status}`;
+          remaining.push(item);
+        } else {
+          online = true;
+          item.status = "failed";
+          item.lastError = `status ${res.status}: ${JSON.stringify(res.data)}`;
+          failed += 1;
+          remaining.push(item);
+        }
+      } catch (err: any) {
+        networkDown = true;
+        item.status = "pending";
         item.lastError = err?.message ?? String(err);
-        failed += 1;
-      } else {
-        item.status = "pending";
-        const delay = BASE_DELAY_MS * Math.pow(2, item.attempts - 1);
-        await sleep(delay);
+        item.updatedAt = new Date().toISOString();
+        remaining.push(item);
       }
     }
-  }
 
-  const remaining = items.filter((i) => i.status !== "sent");
-  await writeQueue(remaining);
+    await writeQueue(remaining);
 
-  return { sent, failed };
+    if (online) await markConnected();
+    const state = await getSyncState();
+
+    return {
+      sent,
+      failed,
+      pending: remaining.filter((i) => i.status === "pending").length,
+      sentIds,
+      cars,
+      createdCars,
+      online,
+      lastConnectedAt: state.lastConnectedAt,
+    };
+  });
+}
+
+export async function countPendingCars(): Promise<number> {
+  const items = await getCarQueue();
+  return items.filter((i) => i.status !== "sent").length;
 }

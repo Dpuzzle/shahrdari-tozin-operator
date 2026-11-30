@@ -7,6 +7,11 @@ export function middleware(req: NextRequest) {
   const token = req.cookies.get("accessToken")?.value;
   const path = req.nextUrl.pathname;
 
+  // API routes handle their own authorization and must always return JSON.
+  if (path.startsWith("/api")) {
+    return NextResponse.next();
+  }
+
   // Allow access to public routes regardless of auth status
   if (PUBLIC_ROUTES.includes(path)) {
     return NextResponse.next();

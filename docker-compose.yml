@@ -11,6 +11,8 @@ services:
       - NEXT_PUBLIC_SERVER_URL=${NEXT_PUBLIC_SERVER_URL}
       - NEXT_PUBLIC_MID_URL=${NEXT_PUBLIC_MID_URL}
       - NEXT_PUBLIC_JWT_KEY=${NEXT_PUBLIC_JWT_KEY}
+      - DJANGO_SERVER_URL=${DJANGO_SERVER_URL}
+      - DJANGO_TIMEOUT_MS=${DJANGO_TIMEOUT_MS:-8000}
     volumes:
       - .queue:/app/.queue
     healthcheck:

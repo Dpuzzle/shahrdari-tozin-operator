@@ -5,28 +5,35 @@ import StatusToggle from "@/components/User/StatusToggle";
 import { useActivity } from "@/hooks/useActivity";
 import { useEffect } from "react";
 import usePlaque from "@/hooks/usePlaque";
-import { useNetworkStatus } from "@/hooks/common/useNetworkStatus";
+import { useSync } from "@/hooks/common/useSync";
 import { useAuth } from "@/hooks/common/useAuth";
+import { useAppSelector } from "@/store/hooks";
 import OperationSection from "@/app/Dashboard/(sections)/operation";
 import MainModal from "./(modals)/main";
 
 export default function () {
   const { logout } = useAuth();
-  const { isOnline } = useNetworkStatus();
+  const { isSystemOnline } = useAppSelector((state) => state.system);
   const { flushPendingCars } = usePlaque();
-  const { Activity_data, get_activity_list, sendActivityData } =
-    useActivity("normal");
+  const { Activity_data, sendActivityData } = useActivity("normal");
+
+  // Pulls vehicles, drivers, operations and activities from Django and keeps
+  // them in the offline cache; also flushes the local queues.
+  const { flushQueues, syncAll } = useSync();
 
   useEffect(() => {
-    get_activity_list();
-  }, []);
+    if (!isSystemOnline) return;
 
-  useEffect(() => {
-    if (isOnline) {
-      sendActivityData();
-      flushPendingCars();
-    }
-  }, [isOnline]);
+    // Drain anything stored in `.queue/logs` while we were offline, send the
+    // activities that only exist in the client store, then refresh the cache.
+    (async () => {
+      await flushQueues();
+      await sendActivityData();
+      await flushPendingCars();
+      await syncAll();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSystemOnline]);
 
   const hasActivities = Activity_data.length > 0;
 

@@ -112,7 +112,7 @@ export default function ActivityTable({ data }: ActivityTableProps) {
 
                 {/* Action Type Column */}
                 <TableCell className="px-4 py-3 text-sm font-medium text-gray-900">
-                  {item?.Action.name || "-"}
+                  {item?.Action?.name || "-"}
                 </TableCell>
 
                 {/* Empty Weight Column */}

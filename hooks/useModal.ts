@@ -8,7 +8,6 @@ import {
 } from "@/store/core/modals";
 import { ActivityType } from "@/store/slices/Activity";
 import { useActivity } from "./useActivity";
-import { useEffect } from "react";
 import { useAction } from "./useAction";
 import { useMid } from "./useMid";
 
@@ -36,10 +35,6 @@ export const useModals = () => {
   const hours = String(now.getHours()).padStart(2, "0");
   const minutes = String(now.getMinutes()).padStart(2, "0");
   const seconds = String(now.getSeconds()).padStart(2, "0");
-
-  useEffect(() => {
-    sendActivityData();
-  }, [open, modalData]);
 
   const datetimeString = `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
 
@@ -79,11 +74,16 @@ export const useModals = () => {
       work_type: selectedWork as any,
       work_type_id: selectedWork?.id || -1,
       Action: actionType as any,
-      mabda: modalData?.mabda || null,
+      mabda: modalData?.mabda ?? undefined,
     };
 
     console.log("setActivityData", activityData);
     setActivity(activityData);
+
+    // Persist the new activity in `.queue/logs` immediately. The API route
+    // stores it on disk first and only then tries to reach Django, so this
+    // works while offline too.
+    sendActivityData();
 
     dispatch(closeModalRedux());
   };

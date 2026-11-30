@@ -95,3 +95,25 @@ export async function listAvailableCsvDates(): Promise<string[]> {
     return [];
   }
 }
+
+/**
+ * Read every daily activity log, newest first. Used as the offline fallback
+ * when the server cache is empty.
+ */
+export async function readAllActivitiesCsv(): Promise<Record<string, string>[]> {
+  const dates = await listAvailableCsvDates();
+  const all: Record<string, string>[] = [];
+
+  for (const date of dates) {
+    const [y, m, d] = date.split("-").map(Number);
+    if (!y || !m || !d) continue;
+    const rows = await readDailyCsv(new Date(y, m - 1, d));
+    all.push(...rows);
+  }
+
+  all.sort(
+    (a, b) => Number(b.tozin_id || 0) - Number(a.tozin_id || 0),
+  );
+
+  return all;
+}
